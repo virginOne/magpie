@@ -67,3 +67,15 @@ jobs:
           echo "=== 分支同步状态: ${{ steps.branch_sync.outcome }} ==="
           echo "=== Tag 同步状态: ${{ steps.tag_sync.outcome }} ==="
           echo "=== 当前本地 tag 数量: $(git tag | wc -l) ==="
+      - name: Keepalive commit (维持仓库活跃，防止 60 天禁用)
+        if: ${{ github.event.schedule == '0 19 * * *' }}
+        run: |
+          # 仅当距上次 commit 超过 50 天时才 push 空提交
+          LAST_COMMIT_DATE=$(git log -1 --format=%cd --date=unix)
+          NOW=$(date +%s)
+          DAYS_SINCE=$(( (NOW - LAST_COMMIT_DATE) / 86400 ))
+          if [ $DAYS_SINCE -ge 50 ]; then
+            git commit --allow-empty -m "chore: keepalive for scheduled workflow"
+            git push origin ${{ env.TARGET_BRANCH }}
+          fi
+
