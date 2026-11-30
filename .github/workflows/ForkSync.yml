@@ -1,0 +1,69 @@
+name: Daily Fork Sync (Safe Tags)
+
+on:
+  schedule:
+    # GitHub Actions 的 cron 只认 UTC。
+    # 北京时间凌晨 3:00 = UTC 前一天 19:00
+    - cron: '0 19 * * *'
+    # 如果你指的是 UTC 凌晨 3 点，用下面这行替换：
+    # - cron: '0 3 * * *'
+  workflow_dispatch:  # 允许手动触发，方便首次测试
+
+permissions:
+  contents: write  # 必须显式给写权限，否则 push 会被拒
+
+env:
+  UPSTREAM_REPO: original-owner/original-repo
+  UPSTREAM_BRANCH: main
+  TARGET_BRANCH: main
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TARGET_BRANCH }}
+          fetch-depth: 0  # 完整历史，merge 需要
+
+      - name: Configure Git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Add upstream remote
+        run: git remote add upstream https://github.com/${{ env.UPSTREAM_REPO }}.git
+
+      - name: Sync branch (merge, 不重写历史)
+        id: branch_sync
+        continue-on-error: true  # 上游删库/冲突时此步失败，但 tag 同步继续
+        run: |
+          git fetch upstream ${{ env.UPSTREAM_BRANCH }}
+          # 只做 fast-forward 或 merge，不做 reset --hard
+          if git merge-base --is-ancestor upstream/${{ env.UPSTREAM_BRANCH }} HEAD; then
+            echo "分支已是最新，无需 merge"
+          else
+            git merge upstream/${{ env.UPSTREAM_BRANCH }} --no-edit
+            git push origin ${{ env.TARGET_BRANCH }}
+          fi
+
+      - name: Sync tags (增量添加，不删除已有)
+        id: tag_sync
+        continue-on-error: true
+        run: |
+          # 关键：--tags 拉取上游所有 tag 到本地
+          # 不加 --prune-tags：即使上游删了 tag，你本地/远端也不受影响
+          git fetch upstream --tags
+
+          # 关键：push 已存在于本地的 tags 到你的 fork
+          # 不加 -f：如果远端已存在同名 tag，push 被拒绝但不会删除任何东西
+          # 不加 --mirror：不会删除远端多出的 tag
+          git push origin --tags
+
+      - name: Report status
+        if: always()
+        run: |
+          echo "=== 分支同步状态: ${{ steps.branch_sync.outcome }} ==="
+          echo "=== Tag 同步状态: ${{ steps.tag_sync.outcome }} ==="
+          echo "=== 当前本地 tag 数量: $(git tag | wc -l) ==="
